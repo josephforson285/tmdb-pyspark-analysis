@@ -1,0 +1,65 @@
+# Tests that nothing enforces will eventually rot. This runs the whole suite on
+# every push and pull request.
+#
+# No TMDB_API_KEY is configured here, and that is deliberate: every test is
+# hermetic. The parity test reads a committed 43 KB fixture, and the extraction
+# tests fake HTTP responses. If a test ever needs the network to pass, that is a
+# problem with the test.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Spark 4.0 supports Java 17 and 21 only.
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Install
+        run: pip install -e ".[dev]"
+
+      # Pin the interpreter Spark's Python workers use. Without it Spark can pick a
+      # different `python` than the driver and fail with opaque serialisation errors.
+      - name: Run tests
+        env:
+          PYSPARK_PYTHON: python
+        run: pytest -q
+
+      # Proves the pipeline is runnable end to end from a clean checkout without a
+      # human creating directories first. `extract` is skipped (no API key), so this
+      # asserts the failure is the *expected* one — a missing key — rather than an
+      # OSError from a missing output directory.
+      - name: Pipeline fails cleanly without a key
+        run: |
+          set +e
+          python -m tmdb_spark.pipeline extract 2>&1 | tee out.txt
+          grep -q "TMDB_API_KEY is not set" out.txt || {
+            echo "expected a clear configuration error about the missing key"; exit 1; }
+
+      - name: Config loads and paths resolve
+        run: |
+          python -c "
+          from tmdb_spark.config import load_config
+          cfg = load_config()
+          assert len(cfg.movie_ids) == 19, cfg.movie_ids
+          assert cfg.spark.ansi_enabled is True
+          assert cfg.paths.clean.is_absolute()
+          print('config OK:', len(cfg.movie_ids), 'movie ids')
+          "
