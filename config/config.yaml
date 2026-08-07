@@ -1,0 +1,79 @@
+# All tunable parameters for the pipeline. Committed and reviewable.
+# Secrets (TMDB_API_KEY) live in .env and are NEVER put in this file.
+#
+# Paths are relative to the repository root and resolved at load time.
+
+api:
+  base_url: "https://api.themoviedb.org/3/movie/{movie_id}"
+  # credits in the same call: the pipeline needs cast/crew, so append_to_response
+  # halves the request count versus a second /credits call per movie.
+  append_to_response: "credits"
+  timeout_seconds: 10
+  retry:
+    total: 5
+    backoff_factor: 0.5          # sleeps 0.5s, 1s, 2s, 4s, 8s between attempts
+    status_forcelist: [429, 500, 502, 503, 504]
+    respect_retry_after_header: true
+
+# The pipeline's INPUT. In the Pandas version this list lived in a notebook cell,
+# which meant the pipeline could not be pointed at different movies without
+# editing a notebook. It is data, so it belongs in config.
+movie_ids: [0, 299534, 19995, 140607, 299536, 597, 135397,
+            420818, 24428, 168259, 99861, 284054, 12445,
+            181808, 330457, 351286, 109445, 321612, 260513]
+
+paths:
+  raw: "data/raw/movies_raw.jsonl"          # JSONL: one movie per line, appended as fetched
+  extract_manifest: "data/raw/_manifest.json"
+  clean: "data/processed/movies_clean.parquet"
+  clean_csv: "data/processed/movies_clean.csv"   # human-readable mirror for inspection
+  tables: "reports/tables"
+  figures: "reports/figures"
+  benchmarks: "reports/benchmarks"
+
+cleaning:
+  drop_columns: ["adult", "imdb_id", "original_title", "video", "homepage"]
+  # Brief step 8: "keep only rows where at least 10 columns have non-NaN values"
+  min_non_null_columns: 10
+  # Text the API returns when it has nothing to say — semantically missing.
+  placeholders: ["No Data", "No overview found.", ""]
+  keep_status: "Released"
+
+analysis:
+  top_n: 10
+  # A 1M$ film earning 20M$ has ROI 20 and tells us nothing about blockbusters.
+  roi_min_budget_musd: 10
+  # A 10/10 from three voters is not a signal.
+  rating_min_votes: 10
+
+spark:
+  app_name: "tmdb-analysis"
+  master: "local[*]"
+  # Local mode's driver is also the executor, so this is the whole job's heap.
+  # Must be applied before the JVM launches — see session._set_driver_memory.
+  driver_memory: "4g"
+  # Spark's default is 200. For 18 rows that is 200 near-empty tasks and pure
+  # scheduler overhead. Tuned per-workload; the benchmark stage overrides it.
+  shuffle_partitions: 8
+  # ANSI mode is ON BY DEFAULT in Spark 4.0 and we deliberately keep it on.
+  # It makes invalid casts and divide-by-zero raise instead of silently nulling.
+  # The pipeline uses try_cast/try_divide where NULL is the intended semantic,
+  # rather than disabling the safety rail globally.
+  ansi_enabled: true
+  # Explicit UTC so release_date parsing is identical on every machine.
+  session_timezone: "UTC"
+  arrow_enabled: true    # Arrow-backed toPandas() at the plotting boundary
+  ui_enabled: false
+  log_level: "WARN"      # Spark's own JVM logging; our Python logging is separate
+
+benchmark:
+  # Synthetic scale demonstration. 18 real movies cannot show whether the code is
+  # efficient, so the same transformations are also run over generated data.
+  row_counts: [1000000, 3000000]
+  # Compared head-to-head in the benchmark report.
+  shuffle_partition_settings: [200, 8]
+  seed: 42
+
+logging:
+  level: "INFO"
+  format: "%(asctime)s %(levelname)-8s %(name)-24s %(message)s"

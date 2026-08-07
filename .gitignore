@@ -1,0 +1,50 @@
+# Secrets — never commit the API key
+.env
+
+# ---------------------------------------------------------------------------
+# Generated data and artifacts.
+#
+# The directory TREE is committed (via .gitkeep) while its CONTENTS are not, so a
+# fresh clone has somewhere to write. Note the pattern: `data/` on its own would
+# exclude the directory, and git cannot re-include a file whose parent directory is
+# excluded — so `!data/**/.gitkeep` after `data/` silently does nothing. Excluding
+# the contents (`data/**`) and re-including directories (`!data/**/`) is what
+# actually works.
+#
+# The Pandas version of this project gitignored `data/` wholesale, its .gitkeep
+# files were never committed, and a fresh clone crashed with
+# `OSError: Cannot save file into a non-existent directory`. Every writer in this
+# pipeline also mkdirs its own output, so this is belt-and-braces rather than the
+# only defence.
+# ---------------------------------------------------------------------------
+data/**
+!data/**/
+!data/**/.gitkeep
+
+# reports/ is NOT ignored, and that is a deliberate distinction:
+#
+#   data/     build intermediates — regenerable, gitignored
+#   reports/  deliverables        — committed
+#
+# The tables, figures and benchmark report are the evidence the final report cites.
+# Regenerating them requires a TMDB API key, so ignoring them would leave a reviewer
+# reading numbers they cannot check. Committing them makes every claim traceable to
+# a file. Only the benchmark's temporary scratch data is excluded.
+reports/benchmarks/_scratch/
+
+# Python / Jupyter
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.ipynb_checkpoints/
+.pytest_cache/
+.venv/
+
+# Spark local scratch
+spark-warehouse/
+metastore_db/
+derby.log
+*.crc
+_SUCCESS

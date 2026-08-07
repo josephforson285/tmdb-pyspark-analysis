@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tmdb-spark"
+version = "1.0.0"
+description = "TMDB movie analytics pipeline built on PySpark"
+requires-python = ">=3.10,<3.13"
+authors = [{ name = "Joseph Forson" }]
+
+# Pinned exact, not >=. A pipeline that cannot be rebuilt byte-for-byte is not reproducible.
+dependencies = [
+    "pyspark==4.0.1",
+    "pyarrow==23.0.0",   # required for Arrow-backed toPandas() at the plotting boundary
+    "requests==2.32.5",
+    "PyYAML==6.0.4",
+    "python-dotenv==1.2.2",
+    "pandas==2.2.3",     # plotting boundary + parity test only, never in the transform path
+    "matplotlib==3.10.8",
+]
+
+[project.optional-dependencies]
+dev = ["pytest==9.0.3"]
+
+[project.scripts]
+tmdb-pipeline = "tmdb_spark.pipeline:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+# `pip install -e .` puts the package on sys.path properly, so notebooks, tests and CI
+# all import the same way. This is what removes the need for sys.path.append("..").
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# -p no:cacheprovider keeps .pytest_cache out of the tree; Spark tests are slow enough
+# that the cache buys nothing.
+addopts = "-q -p no:cacheprovider"
+markers = [
+    "integration: needs real extracted data in data/raw (deselect with '-m \"not integration\"')",
+    "slow: benchmark-scale tests",
+]
