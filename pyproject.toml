@@ -9,14 +9,22 @@ description = "TMDB movie analytics pipeline built on PySpark"
 requires-python = ">=3.10,<3.13"
 authors = [{ name = "Joseph Forson" }]
 
-# Pinned exact, not >=. A pipeline that cannot be rebuilt byte-for-byte is not reproducible.
+# Pinned exact, not >=. A pipeline that cannot be rebuilt byte-for-byte is not
+# reproducible. Every version here is verified to exist on PyPI with a cp312 wheel
+# and to match what the development environment actually has installed — a pin to a
+# version that does not exist fails the install rather than the tests, which is how
+# the first CI run broke.
 dependencies = [
     "pyspark==4.0.1",
     "pyarrow==23.0.0",   # required for Arrow-backed toPandas() at the plotting boundary
     "requests==2.32.5",
-    "PyYAML==6.0.4",
+    "PyYAML==6.0.3",
     "python-dotenv==1.2.2",
     "pandas==2.2.3",     # plotting boundary + parity test only, never in the transform path
+    # Pinned even though pandas would resolve it transitively: left open, pip installs
+    # numpy 2.x while this project was developed and validated against 1.26.4, so CI
+    # would not be reproducing the environment the results came from.
+    "numpy==1.26.4",
     "matplotlib==3.10.8",
 ]
 
