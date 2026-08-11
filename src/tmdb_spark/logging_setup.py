@@ -1,9 +1,7 @@
 """Logging configuration, called once from the entrypoint.
 
-Library modules do `log = logging.getLogger(__name__)` and never call
-`print()` or `basicConfig()`. A library that prints has no levels, no
-timestamps, and gives the caller no way to silence or capture it — which is
-exactly what you need when a stage runs unattended.
+Library modules use `logging.getLogger(__name__)` and never `print()` — a library
+that prints has no levels and no way for the caller to silence or capture it.
 """
 
 from __future__ import annotations
@@ -11,8 +9,7 @@ from __future__ import annotations
 import logging
 import os
 
-# Spark's Py4J bridge and its Arrow/pandas conversion layer are extremely chatty
-# at INFO. Our own logs are the signal; these are noise.
+# Extremely chatty at INFO; our own logs are the signal.
 NOISY_LOGGERS = ("py4j", "py4j.java_gateway", "py4j.clientserver", "pyspark")
 
 
@@ -35,10 +32,9 @@ def stage_banner(log: logging.Logger, name: str) -> None:
 
 
 def load_dotenv_if_present() -> None:
-    """Load .env into the environment if python-dotenv and the file are available.
+    """Load .env if python-dotenv and the file are present.
 
-    Optional on purpose: in CI the variables come from the environment directly
-    and there is no .env file, which must not be an error.
+    Optional: CI supplies these variables directly and has no .env file.
     """
     try:
         from dotenv import load_dotenv
@@ -49,8 +45,7 @@ def load_dotenv_if_present() -> None:
     env_path = REPO_ROOT / ".env"
     if env_path.is_file():
         load_dotenv(env_path)
-        # Spark needs these in os.environ before the JVM starts, and .env is the
-        # only place they are declared, so surface them early.
+        # Spark needs these before the JVM starts, and .env is where they live.
         for var in ("JAVA_HOME", "PYSPARK_PYTHON"):
             if os.environ.get(var):
                 logging.getLogger(__name__).debug("%s=%s", var, os.environ[var])

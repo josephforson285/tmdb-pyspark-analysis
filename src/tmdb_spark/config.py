@@ -1,17 +1,10 @@
-"""Configuration loading.
+"""Configuration loading — one flat YAML file, one loader, typed access.
 
-One flat YAML file, one loader, typed access. Deliberately not Hydra,
-pydantic-settings or per-environment layering — for a pipeline this size that
-machinery costs more than it returns.
+The split that matters is what goes where: `config/config.yaml` holds parameters and
+is committed; `.env` holds secrets and is gitignored.
 
-The split that matters is not the file format, it's *what goes where*:
-
-    config/config.yaml   parameters — committed, diffable, reviewable
-    .env                 secrets    — gitignored, never leaves the machine
-
-Every path in the YAML is relative to the repository root and is resolved to an
-absolute path here, so a stage behaves the same whether it was launched from the
-repo root, from ``notebooks/``, or by pytest.
+Paths are repo-relative in the YAML and resolved to absolute here, so a stage behaves
+the same whether it was launched from the repo root, from `notebooks/`, or by pytest.
 """
 
 from __future__ import annotations
@@ -29,19 +22,11 @@ DEFAULT_CONFIG_PATH = REPO_ROOT / "config" / "config.yaml"
 
 
 class ConfigError(RuntimeError):
-    """Raised when configuration is missing or malformed.
-
-    A dedicated type so callers can distinguish "you configured this wrong" from
-    "the data was bad" — they have very different fixes.
-    """
+    """Configuration is missing or malformed — a different fix from bad data."""
 
 
 def _require(section: dict[str, Any], key: str, where: str) -> Any:
-    """Fetch a key or fail with a message that names the exact YAML path.
-
-    A KeyError reading 'retry' tells you nothing; "config.yaml: missing
-    'api.retry.total'" tells you where to type.
-    """
+    """Fetch a key, or fail with a message naming the exact YAML path."""
     if key not in section:
         raise ConfigError(f"config.yaml: missing '{where}.{key}'")
     return section[key]
@@ -131,9 +116,7 @@ class Config:
     def api_key(self) -> str:
         """The TMDB key, from the environment only — never from YAML.
 
-        Read lazily rather than at load time so the cleaning, analysis and
-        visualization stages all run without a key present. Only extraction
-        needs one, and only extraction should fail without one.
+        Lazy, so only the extraction stage fails when it is missing.
         """
         key = os.environ.get("TMDB_API_KEY", "").strip()
         if not key:
@@ -145,11 +128,7 @@ class Config:
 
 
 def load_config(path: str | Path | None = None) -> Config:
-    """Load and validate config/config.yaml into a typed Config.
-
-    Resolution order: explicit `path` argument, then $TMDB_CONFIG, then the
-    default config/config.yaml next to the repo root.
-    """
+    """Load and validate config.yaml: explicit `path`, then $TMDB_CONFIG, then default."""
     path = Path(path or os.environ.get("TMDB_CONFIG") or DEFAULT_CONFIG_PATH)
     if not path.is_file():
         raise ConfigError(f"config file not found: {path}")

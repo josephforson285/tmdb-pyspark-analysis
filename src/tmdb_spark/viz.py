@@ -1,34 +1,14 @@
 """Stage 4 — the five figures the brief asks for.
 
-## The Spark/pandas boundary
+Every chart aggregates or projects in Spark first and only the reduced result crosses
+to pandas, so the plotting functions take plain pandas frames and are testable
+without a SparkSession. The failure mode avoided is `toPandas()` at the top of the
+stage followed by pandas groupbys.
 
-Matplotlib needs data in the driver's memory, so `toPandas()` is unavoidable here —
-and correct. What matters is *where* it sits: **every chart aggregates or projects
-in Spark first, and only the already-reduced result crosses to pandas.**
-
-Concretely, none of these functions receive a Spark DataFrame. `run_visualization`
-does the Spark work, converts, and hands plain pandas frames to pure plotting
-functions — which also makes the plotting unit-testable without a SparkSession.
-
-The failure mode this avoids is `movies.toPandas()` at the top of the stage
-followed by pandas groupbys — Spark as an expensive file reader, with a hard
-ceiling at driver memory.
-
-## Palette
-
-Two categorical hues, validated (not eyeballed) against the light chart surface:
-
-    lightness band  PASS      chroma floor       PASS
-    CVD separation  PASS  ΔE 26.5 protan, 7.6 tritan
-    normal vision   PASS  ΔE 29.0        contrast  PASS  >= 3:1
-
-The tritan ΔE of 7.6 sits in the 6-8 floor band, which is only legal **with
-secondary encoding**. So identity is never carried by colour alone: the two-series
-figure carries a legend, axis tick labels naming each bar, and a printed value on
-every bar. Single-series figures need no legend — the title names the series.
-
-These figures render as PNGs embedded in a Markdown report, so they commit to one
-light surface deliberately rather than supporting a theme toggle.
+The two categorical hues were validated against the light surface rather than
+eyeballed. Tritan separation lands in the 6-8 floor band, which is only legal with
+secondary encoding, so the two-series figure also carries a legend, tick labels and
+per-bar values. PNGs in a Markdown report, so one light surface deliberately.
 """
 
 from __future__ import annotations
@@ -38,8 +18,7 @@ from pathlib import Path
 
 import matplotlib
 
-# Must precede the pyplot import: the pipeline runs headless (CI, cron, a plain
-# shell), where the default interactive backend has no display to attach to.
+# Before the pyplot import: the pipeline runs headless, with no display to attach to.
 matplotlib.use("Agg")
 
 import matplotlib.pyplot as plt  # noqa: E402
@@ -69,7 +48,7 @@ SERIES_COLORS = {"Franchise": BLUE, "Standalone": GREEN}
 
 
 def apply_style(ax, title=None, xlabel=None, ylabel=None) -> None:
-    """Recessive chrome: the data is the only thing with weight."""
+    """Recessive chrome, so the data is the only thing with weight."""
     ax.set_facecolor(SURFACE)
     for side in ("top", "right"):
         ax.spines[side].set_visible(False)
@@ -77,7 +56,7 @@ def apply_style(ax, title=None, xlabel=None, ylabel=None) -> None:
         ax.spines[side].set_color(BASELINE)
     ax.tick_params(colors=MUTED, labelsize=9)
     ax.grid(True, color=GRID, linewidth=0.8)
-    ax.set_axisbelow(True)  # grid under the marks, never across them
+    ax.set_axisbelow(True)  # grid under the marks
     if title:
         ax.set_title(title, color=INK, fontsize=12, loc="left", pad=12)
     if xlabel:
@@ -107,15 +86,15 @@ def save_fig(fig, name: str, figures_dir: Path) -> Path:
     return path
 
 
-# ---------------------------------------------------------------- the figures
-# Each takes pandas, returns a figure. No Spark, so each is testable standalone.
+# ------------------------------------------------------------------- the figures
+# Each takes pandas and returns a figure — no Spark, so each is testable standalone.
 
 
 def fig_revenue_vs_budget(pdf: pd.DataFrame):
     """Magnitude against magnitude -> scatter, with a break-even reference."""
     fig, ax = plt.subplots(figsize=(9, 5.5))
     ax.scatter(pdf["budget_musd"], pdf["revenue_musd"], s=70, color=BLUE, alpha=0.85,
-               edgecolors=SURFACE, linewidths=2, zorder=3)  # 2px surface ring on overlap
+               edgecolors=SURFACE, linewidths=2, zorder=3)
 
     limit = pdf["budget_musd"].max() * 1.15
     ax.plot([0, limit], [0, limit], color=BASELINE, linewidth=2, linestyle="--", zorder=2)
@@ -134,9 +113,8 @@ def fig_revenue_vs_budget(pdf: pd.DataFrame):
 def fig_roi_by_genre(pdf: pd.DataFrame):
     """Distribution per category -> dot plot with a median tick.
 
-    A bar of mean ROI per genre would hide that several genres rest on one or two
-    films. Showing every point, with n printed per row, makes the sample size
-    impossible to miss — which is the honest reading of this data.
+    A bar of mean ROI would hide that several genres rest on one or two films; every
+    point plus n per row makes the sample size impossible to miss.
     """
     order = pdf.groupby("genre")["roi"].median().sort_values().index.tolist()
     fig, ax = plt.subplots(figsize=(8.5, 6))
@@ -192,13 +170,9 @@ def fig_yearly_revenue(pdf: pd.DataFrame):
 def fig_franchise_vs_standalone(pdf: pd.DataFrame):
     """Five metrics on incomparable scales -> small multiples, never a dual axis.
 
-    Mean revenue is in the thousands of millions and mean rating is 0-10. Forcing
-    both onto one pair of axes would need a second y-scale, which lets the author
-    pick any visual relationship they like. Five panels, each with its own scale
-    and its scale stated, is the honest form.
-
-    Two series, so: a legend is present, both are direct-labeled by tick label, and
-    every bar carries its value. Identity never rests on colour alone.
+    Mean revenue is in the thousands and mean rating is 0-10; a second y-scale would
+    let the author pick any visual relationship they liked. Two series, so a legend
+    plus tick labels plus per-bar values — identity never rests on colour alone.
     """
     pdf = pdf.set_index("franchise")
     metrics = [
@@ -250,9 +224,8 @@ def run_visualization(spark: SparkSession, cfg: Config) -> list[Path]:
     movies = add_financial_metrics(read_clean(spark, cfg)).cache()
     written: list[Path] = []
     try:
-        # --- 1 & 3: per-movie scatters. Only the plotted columns are projected,
-        # so the transfer carries 18 x 6 cells, not the full 22-column table
-        # (overview and cast are large text fields nobody plots).
+        # 1 and 3: per-movie scatters. Only the plotted columns are projected, so the
+        # transfer skips overview and cast.
         scatter_pdf = movies.select(
             "title", "budget_musd", "revenue_musd", "vote_average", "popularity"
         ).toPandas()
@@ -261,14 +234,13 @@ def run_visualization(spark: SparkSession, cfg: Config) -> list[Path]:
             scatter_pdf.dropna(subset=["budget_musd", "revenue_musd"])
         ), "01_revenue_vs_budget.png", figures_dir))
 
-        # Correlation computed in Spark, not pandas — a single scalar comes back
-        # instead of relying on the collected frame.
+        # Computed in Spark, so a single scalar comes back.
         correlation = movies.stat.corr("vote_average", "popularity")
         written.append(save_fig(fig_popularity_vs_rating(
             scatter_pdf.dropna(subset=["vote_average", "popularity"]), correlation
         ), "03_popularity_vs_rating.png", figures_dir))
 
-        # --- 2: explode to one row per (movie, genre) in Spark ---------------
+        # 2: explode to one row per (movie, genre) in Spark.
         roi_pdf = (
             movies.withColumn("genre", F.explode(F.split(F.col("genres"), PIPE_SPLIT)))
             .filter(F.col("roi").isNotNull())
@@ -277,7 +249,7 @@ def run_visualization(spark: SparkSession, cfg: Config) -> list[Path]:
         )
         written.append(save_fig(fig_roi_by_genre(roi_pdf), "02_roi_by_genre.png", figures_dir))
 
-        # --- 4: aggregate to one row per year in Spark, then convert ---------
+        # 4: aggregate to one row per year in Spark, then convert.
         yearly_pdf = (
             movies.withColumn("year", F.year("release_date"))
             .groupBy("year")
@@ -290,7 +262,7 @@ def run_visualization(spark: SparkSession, cfg: Config) -> list[Path]:
         )
         written.append(save_fig(fig_yearly_revenue(yearly_pdf), "04_yearly_revenue.png", figures_dir))
 
-        # --- 5: two rows out of Spark ----------------------------------------
+        # 5: two rows out of Spark.
         franchise_pdf = franchise_vs_standalone(movies).toPandas()
         written.append(save_fig(
             fig_franchise_vs_standalone(franchise_pdf),

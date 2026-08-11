@@ -4,24 +4,10 @@
     python -m tmdb_spark.pipeline clean --force
     python -m tmdb_spark.pipeline analyze visualize
 
-This module exists because of a specific piece of review feedback on the Pandas
-version of this project: *"there is no single orchestrating entrypoint"* and *"a
-human effectively acted as the workflow orchestrator."* Its README's run
-instructions were "run the notebooks in order (01 -> 04)", which means the
-execution plan lived in a human's head — nothing to schedule, nothing to run in
-CI, and nothing that fails loudly when a step is skipped.
-
-Design decisions worth naming:
-
-* **Stages are idempotent.** Each checks whether its output already exists and
-  skips unless `--force`, so `all` can be re-run safely and a resumed run does not
-  redo finished work.
-* **Stages declare their dependencies** and fail with an instruction, not a
-  traceback, when a prerequisite artifact is missing.
-* **Only stages that need Spark start a JVM.** `extract` is plain HTTP; paying
-  ~4 seconds of SparkSession startup for it would be silly.
-* **The notebooks import these same functions.** They narrate the work; this file
-  performs it.
+Stages are idempotent (each skips itself when its output exists, unless `--force`),
+fail with an instruction rather than a traceback when a prerequisite is missing, and
+only start a JVM if they actually need Spark. Notebooks import these same functions;
+this file is what executes them.
 """
 
 from __future__ import annotations
@@ -55,7 +41,7 @@ STAGES = ("extract", "clean", "analyze", "visualize", "benchmark")
 @dataclass
 class StageOutcome:
     name: str
-    status: str        # "ok" | "skipped" | "failed"
+    status: str        # ok | skipped | failed
     detail: str = ""
 
 
@@ -63,7 +49,7 @@ class StageOutcome:
 
 
 def stage_extract(cfg: Config, force: bool) -> StageOutcome:
-    """TMDB API -> data/raw/movies_raw.jsonl. No Spark needed."""
+    """TMDB API -> raw JSONL. No Spark needed."""
     if cfg.paths.raw.exists() and not force:
         return StageOutcome("extract", "skipped", f"{cfg.paths.raw.name} exists (use --force)")
     result = extract(cfg, force=force)
@@ -86,15 +72,12 @@ def stage_clean(cfg: Config, force: bool) -> StageOutcome:
         return StageOutcome("clean", "skipped", f"{cfg.paths.clean.name} exists (use --force)")
 
     with spark_session(cfg.spark) as spark:
-        # read_raw returns a cached DataFrame (Spark requires the parse to be
-        # persisted before the corrupt-record column can be queried), so this
-        # stage owns unpersisting it.
+        # read_raw returns a cached DataFrame, so this stage owns unpersisting it.
         raw = read_raw(spark, cfg.paths.raw)
         try:
             cleaned = clean_movies(check_no_corrupt_records(raw), cfg.cleaning)
             n_rows = write_clean(cleaned, cfg)
-            # Validate what was actually persisted, not the in-memory plan: reading
-            # the Parquet back means a write-side problem cannot slip through.
+            # Validate what was persisted, so a write-side problem cannot slip through.
             stats = validate_clean(spark.read.parquet(str(cfg.paths.clean)))
         finally:
             raw.unpersist()
@@ -128,10 +111,7 @@ def stage_visualize(cfg: Config, force: bool) -> StageOutcome:
 
 
 def stage_benchmark(cfg: Config, force: bool) -> StageOutcome:
-    """Synthetic scale demonstration -> reports/benchmarks/
-
-    Imported lazily so the four real stages do not pay for the benchmark module.
-    """
+    """Synthetic scale demonstration. Imported lazily so the real stages skip it."""
     from tmdb_spark.benchmark import run_benchmark
 
     marker = cfg.paths.benchmarks / "benchmark_report.md"
@@ -149,9 +129,7 @@ STAGE_FUNCTIONS = {
     "benchmark": stage_benchmark,
 }
 
-# `all` deliberately excludes benchmark: it generates millions of synthetic rows
-# and takes minutes, which is not what someone running the pipeline wants by
-# default. Run it explicitly.
+# `all` excludes benchmark: it generates millions of rows and takes minutes.
 DEFAULT_ALL = ("extract", "clean", "analyze", "visualize")
 
 
@@ -200,7 +178,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         cfg = load_config(args.config)
     except ConfigError as exc:
-        # Configuration problems are the user's to fix; a traceback adds nothing.
+        # The user's to fix; a traceback adds nothing.
         print(f"configuration error: {exc}", file=sys.stderr)
         return 2
 
@@ -214,7 +192,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             outcomes.append(STAGE_FUNCTIONS[name](cfg, args.force))
         except (ConfigError, DataQualityError, FatalFetchError) as exc:
-            # Expected, actionable failure classes: report the message, not a stack.
+            # Expected and actionable: report the message, not a stack.
             log.error("stage '%s' failed: %s", name, exc)
             outcomes.append(StageOutcome(name, "failed", str(exc)))
             break

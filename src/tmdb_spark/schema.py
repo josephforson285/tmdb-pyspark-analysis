@@ -1,29 +1,13 @@
-"""The TMDB response schema, declared explicitly — the project's data contract.
+"""The TMDB response schema — the project's data contract.
 
-Why not `spark.read.json(...)` with inferred schema:
+Declared rather than inferred: inference costs a second pass over the input and
+guesses types from whatever it happens to see, so the shape can change between runs.
+A declared schema is also input validation, which the Pandas version lacked.
 
-1. **Cost.** Inference reads the entire input once just to guess types, then reads
-   it again to load. Two passes over the data for information we already know.
-2. **Correctness.** Inference guesses from what it happens to see. If every
-   `runtime` in a batch is null it infers `string`; if `budget` overflows an int
-   it silently widens. The schema then changes shape between runs depending on the
-   data, which is the opposite of a contract.
-3. **Validation.** A declared schema *is* input validation. The Pandas version of
-   this project validated its output thoroughly and its input not at all — a
-   renamed TMDB field would have surfaced as a bare KeyError from deep inside a
-   transform. Here it surfaces as a null in a named column, or a captured corrupt
-   record, at the read boundary.
-
-Why this schema declares only *some* fields:
-
-   Spark drops undeclared JSON fields at parse time. The credits payload carries
-   ~12 fields per cast member and ~11 per crew member across ~700 people per
-   movie, and this pipeline needs exactly two of them (`name`, and `job` for
-   crew). Declaring the narrow struct means the parser never materialises the
-   rest — projection pushdown applied at the source, which is the cheapest kind.
-
-   The five columns the brief tells us to drop ARE declared, so that dropping
-   them is a visible, testable step rather than an omission.
+Only the fields the pipeline reads are declared. Spark drops the rest at parse time,
+and credits carry ~12 fields per person across ~700 people per movie. The five
+columns the brief says to drop are declared anyway, so dropping them stays a visible,
+testable step.
 """
 
 from __future__ import annotations
@@ -39,24 +23,22 @@ from pyspark.sql.types import (
     StructType,
 )
 
-# Malformed JSON lines land here instead of killing the job or vanishing silently.
-# The clean stage asserts this column is empty and prints the offending records,
-# so bad input is loud but recoverable.
+# Malformed lines land here rather than killing the job or vanishing silently.
 CORRUPT_RECORD_COLUMN = "_corrupt_record"
 
 
 def _named_struct(*fields: str) -> StructType:
-    """A struct of plain string fields — the shape most TMDB sub-objects reduce to."""
+    """A struct of plain string fields — what most TMDB sub-objects reduce to."""
     return StructType([StructField(f, StringType(), True) for f in fields])
 
 
-# `belongs_to_collection` is a single object (or null), not an array.
+# A single object (or null), not an array.
 COLLECTION = StructType([
     StructField("id", LongType(), True),
     StructField("name", StringType(), True),
 ])
 
-# Only `name` is used; the ~10 other fields per person are intentionally undeclared.
+# Only `name` is used; the other ~10 fields per person stay undeclared.
 CAST_MEMBER = _named_struct("name")
 CREW_MEMBER = _named_struct("name", "job")
 

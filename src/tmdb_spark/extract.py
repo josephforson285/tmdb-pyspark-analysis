@@ -1,35 +1,12 @@
 """Stage 1 — fetch movies from the TMDB API into an immutable raw layer.
 
-This stage is deliberately **plain Python, not Spark**.
+Deliberately plain Python, not Spark: 19 HTTP calls are latency-bound, and
+`sc.parallelize(ids).map(fetch)` would move retry semantics into executors and ship
+the API key to each of them.
 
-The tempting "Spark-native" version is `sc.parallelize(movie_ids).map(fetch)`.
-It is wrong here, for reasons worth stating because knowing where Spark does not
-belong is part of using it well:
-
-  * Retry, backoff and partial-progress semantics would move into executors,
-    where you no longer control them — a task retry re-runs the whole partition,
-    re-issuing HTTP calls you already paid for.
-  * Every executor needs the API key shipped to it, widening the blast radius of
-    a secret for no gain.
-  * Spark's task retries would hammer a rate-limited API with exactly the traffic
-    pattern that triggered the rate limit.
-  * 19 HTTP calls are latency-bound, not compute-bound. There is nothing to
-    distribute.
-
-So: plain Python fetches and lands the data, then Spark reads the file. The
-boundary between "get the bytes" and "process the bytes" is where it belongs.
-
-**Output format is JSONL — one JSON object per line — for two reasons:**
-
-1. *Partial progress is free.* Each movie is appended and flushed as it arrives,
-   so the file is valid after every record. The Pandas version of this project
-   accumulated everything in a list and wrote one `json.dumps` at the end, which
-   made the whole fetch all-or-nothing: a rate limit on movie 15 of 19 discarded
-   the 14 already fetched.
-2. *JSONL is splittable; a pretty-printed JSON array is not.* Reading a
-   multi-line JSON array forces `multiLine=true`, which makes the file one
-   indivisible unit that a single task must parse — Spark cannot parallelise it.
-   With JSONL, Spark splits the file across tasks by line.
+Output is JSONL so each record is flushed as it arrives (partial progress is free)
+and so Spark can split the file — a multi-line JSON array needs `multiLine=true`,
+which makes it one indivisible unit for a single task.
 """
 
 from __future__ import annotations
@@ -50,25 +27,18 @@ log = logging.getLogger(__name__)
 
 
 class FatalFetchError(RuntimeError):
-    """An error where retrying is pointless and continuing is wrong.
-
-    A bad or revoked API key (401/403) fails identically for every remaining id,
-    so the correct response is to stop immediately rather than grind through 19
-    guaranteed failures.
-    """
+    """Retrying is pointless and continuing is wrong — e.g. a bad key (401/403),
+    which fails identically for every remaining id."""
 
 
 class TransientFetchError(RuntimeError):
-    """Retries were exhausted for this id, but other ids may still succeed.
-
-    Raised per-movie and handled per-movie: the id is recorded as failed and the
-    loop continues, so one bad id can never discard the successful ones.
-    """
+    """Retries exhausted for this id; others may still succeed. Handled per-movie so
+    one bad id cannot discard the successful ones."""
 
 
 @dataclass
 class ExtractResult:
-    """What the stage did — written to disk as a manifest, not just logged."""
+    """What the stage did — persisted as a manifest, not just logged."""
 
     requested: list[int]
     fetched: list[int] = field(default_factory=list)
@@ -78,7 +48,7 @@ class ExtractResult:
 
     @property
     def complete(self) -> bool:
-        """True when nothing needs re-running (404s are a final answer, not a failure)."""
+        """True when nothing needs re-running; a 404 is a final answer, not a failure."""
         return not self.failed
 
     def as_dict(self) -> dict:
@@ -102,15 +72,9 @@ class ExtractResult:
 def build_http_session(api: ApiConfig) -> requests.Session:
     """A Session that retries transient failures with exponential backoff.
 
-    `urllib3.util.retry.Retry` ships with requests, so this costs no new
-    dependency — no tenacity, no hand-rolled sleep loop.
-
-    Backoff with `backoff_factor=0.5` sleeps 0.5s, 1s, 2s, 4s, 8s between
-    attempts. `respect_retry_after_header` means a 429 carrying `Retry-After`
-    waits exactly as long as TMDB asked instead of guessing.
-
-    Note what is NOT in status_forcelist: 401, 403 and 404. Retrying an auth
-    failure or a missing resource just wastes the backoff budget to fail anyway.
+    `Retry` ships with requests, so no extra dependency. Note what is *not* in
+    status_forcelist: 401, 403 and 404 — retrying those wastes the budget to fail
+    anyway.
     """
     retry = Retry(
         total=api.retry.total,
@@ -129,12 +93,8 @@ def build_http_session(api: ApiConfig) -> requests.Session:
 def fetch_movie(movie_id: int, api_key: str, api: ApiConfig, session: requests.Session) -> dict | None:
     """Fetch one movie. Returns None for 404, raises for anything else.
 
-    The error taxonomy is the whole point of this function:
-
-        404          -> None            expected; id 0 in the brief is deliberately invalid
-        401 / 403    -> FatalFetchError bad key; every other id will fail the same way
-        429 / 5xx    -> retried by the adapter, then TransientFetchError
-        timeout/conn -> retried by the adapter, then TransientFetchError
+    404 is expected (the brief's id 0 is invalid), 401/403 is fatal, and 429/5xx or
+    a network error is transient once the adapter's retries are exhausted.
     """
     url = api.base_url.format(movie_id=movie_id)
     params = {"api_key": api_key, "append_to_response": api.append_to_response}
@@ -163,10 +123,9 @@ def fetch_movie(movie_id: int, api_key: str, api: ApiConfig, session: requests.S
 
 
 def _already_fetched(path: Path) -> set[int]:
-    """Ids already present in the raw JSONL, so a rerun resumes instead of refetching.
+    """Ids already in the raw JSONL, so a rerun refetches only what is missing.
 
-    Tolerates a truncated final line: if the process died mid-write, that record is
-    simply treated as not yet fetched and is re-requested.
+    A truncated final line counts as not fetched, so a mid-write crash self-heals.
     """
     if not path.is_file():
         return set()
@@ -186,13 +145,9 @@ def _already_fetched(path: Path) -> set[int]:
 def extract(cfg: Config, force: bool = False) -> ExtractResult:
     """Fetch all configured movie ids into the raw JSONL layer.
 
-    Guarantees, in order of how much they matter:
-
-      1. Whatever succeeded is on disk, even if later ids fail. Every record is
-         appended and flushed immediately.
-      2. One failing id never aborts the others (except a fatal auth error, where
-         aborting is correct).
-      3. A rerun refetches only what is missing, unless `force`.
+    Guarantees: whatever succeeded is on disk even if later ids fail; one failing id
+    never aborts the others (except a fatal auth error); a rerun refetches only what
+    is missing unless `force`.
     """
     raw_path = cfg.paths.raw
     raw_path.parent.mkdir(parents=True, exist_ok=True)
@@ -218,7 +173,6 @@ def extract(cfg: Config, force: bool = False) -> ExtractResult:
             try:
                 movie = fetch_movie(movie_id, api_key, cfg.api, session)
             except TransientFetchError as exc:
-                # Isolated per-id: record and keep going.
                 log.warning("%s — recorded as failed, continuing", exc)
                 result.failed.append(movie_id)
                 continue
@@ -228,8 +182,7 @@ def extract(cfg: Config, force: bool = False) -> ExtractResult:
                 result.not_found.append(movie_id)
                 continue
 
-            # Append-and-flush: the file is valid after every single movie, so a
-            # crash on the next id costs nothing already earned.
+            # Flushed per movie, so a crash on the next id costs nothing earned.
             sink.write(json.dumps(movie, ensure_ascii=False) + "\n")
             sink.flush()
             result.fetched.append(movie_id)
@@ -244,8 +197,8 @@ def extract(cfg: Config, force: bool = False) -> ExtractResult:
         len(result.not_found), len(result.failed), raw_path,
     )
     if result.failed:
-        # A warning, not an exception: the good data is on disk and the downstream
-        # stages can run. Rerunning `extract` retries only these ids.
+        # A warning, not an exception: the good data is on disk and downstream stages
+        # can run. Rerunning `extract` retries only these ids.
         log.warning(
             "%d ids failed after %d retries each: %s. Rerun `extract` to retry only these.",
             len(result.failed), cfg.api.retry.total, result.failed,

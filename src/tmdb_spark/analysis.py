@@ -1,12 +1,7 @@
 """Stage 3b — EDA and the franchise / director aggregations (brief steps 2.4, 3.3-3.5).
 
-Every table this module produces is written to `reports/tables/` as a CSV.
-
-That is a direct response to review feedback on the Pandas version of this
-project: the franchise comparison and director ranking existed only as rendered
-output inside a notebook, so the numbers quoted in the final report were not
-traceable to any artifact. Nothing could diff them, test them, or regenerate them
-without a human re-running a notebook. Results that matter are files.
+Every table is written to `reports/tables/` as a CSV, so the numbers quoted in the
+final report are traceable to an artifact that can be diffed and regenerated.
 """
 
 from __future__ import annotations
@@ -31,8 +26,7 @@ from tmdb_spark.kpi import (
 
 log = logging.getLogger(__name__)
 
-# Columns carried into the ranking artifacts — enough to justify the ranking
-# without dumping the full overview text into every CSV.
+# Enough to justify a ranking without dumping overview text into every CSV.
 RANKING_COLUMNS = [
     "id", "title", "release_date", "budget_musd", "revenue_musd",
     "profit_musd", "roi", "vote_count", "vote_average", "popularity",
@@ -52,9 +46,8 @@ def add_franchise_flag(df: DataFrame) -> DataFrame:
 def value_counts(df: DataFrame, column: str) -> DataFrame:
     """Spark's answer to `Series.value_counts()` (brief step 4).
 
-    There is no `value_counts` in Spark — the idiom is an explicit groupBy. Nulls
-    are counted rather than dropped, because "how many rows are missing this" is
-    usually the anomaly you opened value_counts to find.
+    Nulls are counted, not dropped — "how many rows are missing this" is usually the
+    anomaly you opened value_counts to find.
     """
     return df.groupBy(column).count().orderBy(F.desc("count"), F.col(column).asc_nulls_last())
 
@@ -62,9 +55,8 @@ def value_counts(df: DataFrame, column: str) -> DataFrame:
 def token_counts(df: DataFrame, column: str) -> DataFrame:
     """Frequency of individual tokens inside a pipe-separated column.
 
-    For `genres` = "Action|Adventure", the useful count is per genre, not per
-    unique combination — so explode first. `explode` drops NULL and empty arrays,
-    which is the wanted behaviour: a movie with no genres contributes no genre.
+    For "Action|Adventure" the useful count is per genre, not per combination, so
+    explode first. `explode` drops NULLs, which is what we want here.
     """
     return (
         df.select(F.explode(F.split(F.col(column), PIPE_SPLIT)).alias(column))
@@ -75,15 +67,11 @@ def token_counts(df: DataFrame, column: str) -> DataFrame:
 
 
 def franchise_vs_standalone(df: DataFrame) -> DataFrame:
-    """Franchise vs standalone on the five metrics the brief asks for (step 3.3).
+    """Franchise vs standalone on the brief's five metrics (step 3.3).
 
-    `F.median` is **exact**. Spark also offers `percentile_approx`, which uses a
-    bounded-memory sketch and trades accuracy for a single pass — the right call on
-    billions of rows, pointless here, and it would make the reported figure
-    unreproducible for no benefit. The choice is deliberate, not the default.
-
-    Median rather than mean for ROI specifically: ROI is a ratio with a long right
-    tail, where one outlier moves the mean and leaves the median alone.
+    `F.median` is exact; `percentile_approx` would trade accuracy for a single pass,
+    which is the right call on billions of rows and pointless here. Median rather
+    than mean for ROI because it is a ratio with a long right tail.
     """
     return (
         add_franchise_flag(df)
@@ -120,11 +108,8 @@ def top_franchises(df: DataFrame) -> DataFrame:
 def top_directors(df: DataFrame) -> DataFrame:
     """Most successful directors (brief step 3.5).
 
-    `director` holds pipe-separated names because co-directed films are common in
-    this data. Splitting and exploding credits each director individually for the
-    same film — without it the Russo brothers appear as two unrelated one-film
-    directors and their combined $4.85B is invisible. This was a real bug found in
-    the Pandas version of this project by reading the output.
+    Exploding the pipe-separated names credits each director for the film. Without
+    it the Russo brothers show up as two unrelated one-film directors.
     """
     return (
         df.withColumn("director", F.explode(F.split(F.col("director"), PIPE_SPLIT)))
@@ -139,14 +124,11 @@ def top_directors(df: DataFrame) -> DataFrame:
 
 
 def numeric_profile(df: DataFrame) -> DataFrame:
-    """Per-column count / nulls / min / mean / max for the numeric columns.
+    """Per-column count / nulls / min / mean / median / max for numeric columns.
 
-    `df.describe()` exists but omits null counts, and for this dataset the null
-    counts are the interesting part — they are the direct consequence of turning
-    every 0 budget, 0 revenue and 0-vote rating into NULL.
-
-    Built as a single aggregate then unpivoted, so it is one job rather than one
-    job per column.
+    `df.describe()` omits null counts, which here are the interesting part — they are
+    the consequence of nulling every 0 budget and 0-vote rating. One aggregate,
+    unpivoted, rather than one job per column.
     """
     numeric = [
         "budget_musd", "revenue_musd", "profit_musd", "roi",
@@ -157,9 +139,8 @@ def numeric_profile(df: DataFrame) -> DataFrame:
 
     aggregates = []
     for col in numeric:
-        # Cast before rounding: min/max over an integer column (vote_count, runtime)
-        # return integers, and the output schema declares one uniform double type
-        # for every statistic so the unpivoted table is well-typed.
+        # min/max over an integer column return integers; the output schema declares
+        # one uniform double, so cast before rounding.
         value = F.col(col).cast("double")
         aggregates += [
             F.count(F.col(col)).alias(f"{col}__non_null"),
@@ -172,7 +153,7 @@ def numeric_profile(df: DataFrame) -> DataFrame:
     row = df.agg(*aggregates).collect()[0].asDict()
 
     def as_float(value):
-        """None must stay None — an all-null column has no min."""
+        """None stays None — an all-null column has no min."""
         return None if value is None else float(value)
 
     return df.sparkSession.createDataFrame(
@@ -200,12 +181,11 @@ def run_analysis(spark: SparkSession, cfg: Config) -> dict[str, int]:
 
     movies = add_financial_metrics(read_clean(spark, cfg))
 
-    # Cached because every table below scans the same 18-row table. One parse of
-    # the Parquet, many aggregates.
+    # Cached: every table below scans the same rows.
     movies = movies.cache()
     written: dict[str, int] = {}
     try:
-        # --- brief 3.1: the ten rankings -------------------------------------
+        # Brief 3.1: the ten rankings.
         for spec in RANKINGS:
             ranked = rank_movies(
                 movies,
@@ -221,7 +201,7 @@ def run_analysis(spark: SparkSession, cfg: Config) -> dict[str, int]:
                 spec.label,
             )
 
-        # --- brief 3.2: the two search queries -------------------------------
+        # Brief 3.2: the two search queries.
         for search in SEARCHES:
             result = run_search(movies, search)
             n = result.count()
@@ -232,15 +212,13 @@ def run_analysis(spark: SparkSession, cfg: Config) -> dict[str, int]:
             )
             written[f"search_{search.name}"] = n
             if n == 0:
-                # Honest reporting: these two people are simply not in this
-                # 18-movie sample. An empty result is a finding about the sample,
-                # not a broken query — see reports/final_report.md.
+                # An empty result is a finding about the sample, not a broken query.
                 log.warning(
                     "search '%s' matched 0 movies — the sample contains no such films",
                     search.name,
                 )
 
-        # --- brief 3.3-3.5: aggregations --------------------------------------
+        # Brief 3.3-3.5: aggregations.
         for name, table in {
             "franchise_vs_standalone": franchise_vs_standalone(movies),
             "top_franchises": top_franchises(movies),
@@ -249,7 +227,7 @@ def run_analysis(spark: SparkSession, cfg: Config) -> dict[str, int]:
             write_single_csv(table, tables_dir / f"{name}.csv", name)
             written[name] = 1
 
-        # --- brief 2.4 + EDA objective ---------------------------------------
+        # Brief 2.4 plus the EDA objective.
         write_single_csv(numeric_profile(movies), tables_dir / "eda_numeric_profile.csv", "numeric profile")
         for column in ("original_language", "belongs_to_collection"):
             write_single_csv(
@@ -260,7 +238,7 @@ def run_analysis(spark: SparkSession, cfg: Config) -> dict[str, int]:
                 token_counts(movies, column), tables_dir / f"eda_token_counts_{column}.csv", column
             )
 
-        # Per-group ranking — the case that genuinely needs a window function.
+        # Per-group ranking — where a window function is genuinely required.
         best_per_genre = top_n_per_group(
             movies.withColumn("genre", F.explode(F.split(F.col("genres"), PIPE_SPLIT))),
             group_col="genre",
