@@ -5,9 +5,7 @@ SparkSession costs a JVM launch (several seconds), so a function-scoped fixture
 would multiply that by the number of tests and make the suite too slow to run
 often — and a test suite nobody runs is not a test suite.
 
-Session scope means tests must not mutate session state. The one place the project
-does mutate it (the benchmark, which changes `shuffle.partitions` and
-`autoBroadcastJoinThreshold`) restores every value in a `finally`.
+Session scope means tests must not mutate session state.
 """
 
 from __future__ import annotations

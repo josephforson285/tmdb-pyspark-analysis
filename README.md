@@ -20,13 +20,11 @@ python -m tmdb_spark.pipeline all
 | `clean` | raw JSONL | `data/processed/movies_clean.parquet` (+ CSV mirror) | yes |
 | `analyze` | clean Parquet | 22 CSVs in `reports/tables/` | yes |
 | `visualize` | clean Parquet | 5 PNGs in `reports/figures/` | yes |
-| `benchmark` | synthetic data | `reports/benchmarks/` | yes |
 
 ```bash
 python -m tmdb_spark.pipeline all              # extract -> clean -> analyze -> visualize
 python -m tmdb_spark.pipeline clean --force    # rebuild one stage
 python -m tmdb_spark.pipeline analyze visualize
-python -m tmdb_spark.pipeline benchmark        # synthetic scale demo (slow)
 ```
 
 Stages are **idempotent**: each skips itself when its output already exists, so
@@ -81,7 +79,6 @@ movies never means editing code.
 
 ```bash
 pytest                    # 123 tests
-pytest -m "not slow"      # skip benchmark-scale tests
 ```
 
 No network and no API key needed — every test is hermetic. The suite includes a
@@ -99,8 +96,7 @@ The decisions worth defending, with the reasoning in the source rather than here
 **No Python UDFs anywhere in the transform path** ([`cleaning.py`](src/tmdb_spark/cleaning.py)).
 A UDF is opaque to Catalyst and pays per-row JVM↔Python serialisation. Nested JSON
 is Spark's home turf, so `.apply(extract_names)` becomes
-`array_join(col('genres.name'), '|')` — one expression, no explode. Measured at
-**2.5–3.3× faster** than the UDF version ([benchmarks](reports/benchmarks/benchmark_report.md)).
+`array_join(col('genres.name'), '|')` — one expression, no explode.
 
 **ANSI mode stays ON** ([`session.py`](src/tmdb_spark/session.py)). Spark 4 enables
 it by default, which makes `cast('N/A' AS double)` raise `CAST_INVALID_INPUT` and
@@ -115,8 +111,7 @@ In Pandas that means a helper function; in Spark it names the one construct to
 avoid. Implemented as a reusable DataFrame transformation: `orderBy().limit()`,
 which plans as `TakeOrderedAndProject` — top-n per partition, no shuffle. Windows
 are used only where they cannot be replaced, for per-*group* ranking, where Spark 4
-plans `WindowGroupLimit`. Both plans are captured in the benchmark report as
-evidence.
+plans `WindowGroupLimit`.
 
 **Explicit `StructType`, never `inferSchema`** ([`schema.py`](src/tmdb_spark/schema.py)).
 Inference costs an extra full pass and guesses from whatever it happens to see. A
@@ -151,32 +146,6 @@ regenerated.
 
 ---
 
-## Performance
-
-Full results: [`reports/benchmarks/benchmark_report.md`](reports/benchmarks/benchmark_report.md).
-
-18 movies cannot demonstrate efficiency — every plan finishes in milliseconds and
-Spark's fixed overheads dominate. So the same transformations also run over
-generated data at 1M and 3M rows, with `write.format("noop")` as the sink and a
-discarded warm-up run per case.
-
-| Comparison | 1M rows | 3M rows |
-|---|---|---|
-| Python UDF vs native | 3.31× slower | 2.47× slower |
-| pandas UDF (Arrow) vs native | 3.68× slower | 2.45× slower |
-| Shuffle join vs broadcast join | 1.49× slower | 2.13× slower |
-| CSV vs Parquet (selective read) | 1.16× slower | **8.39× slower** |
-| No cache vs cached (3 aggregations) | 1.81× slower | 1.80× slower |
-| `shuffle.partitions` 200 vs tuned | 1.39× slower | **1.06× *faster*** |
-
-That last row is reported as measured rather than as expected. Tuning shuffle
-partitions helped at 1M and very slightly hurt at 3M, because Adaptive Query
-Execution already coalesces small post-shuffle partitions on Spark 4 — the
-folklore about the 200 default is weaker than it used to be. Keeping it in the
-table is the point: the number came from measuring, not from assuming.
-
----
-
 ## Findings
 
 Written up in [`reports/final_report.md`](reports/final_report.md), with caveats.
@@ -192,10 +161,9 @@ src/tmdb_spark/
   session.py    every Spark setting        extract.py     resilient API client
   cleaning.py   brief steps 1-11           validate.py    boundary contracts
   kpi.py        rankings + searches        analysis.py    aggregations + EDA
-  viz.py        five figures               benchmark.py   scale demonstration
+  viz.py        five figures
   io_utils.py   artifact writers           pipeline.py    the entrypoint
-  udf_baselines.py               UDFs the benchmark measures against (never used in the pipeline)
 tests/          123 tests, incl. fixtures/ + golden/ for the parity test
-reports/        tables/ figures/ benchmarks/ final_report.md
+reports/        tables/ figures/ final_report.md
 notebooks/      narrative over the same functions
 ```

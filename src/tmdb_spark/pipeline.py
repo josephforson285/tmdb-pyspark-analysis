@@ -35,7 +35,7 @@ from tmdb_spark.viz import run_visualization
 
 log = logging.getLogger("tmdb_spark.pipeline")
 
-STAGES = ("extract", "clean", "analyze", "visualize", "benchmark")
+STAGES = ("extract", "clean", "analyze", "visualize")
 
 
 @dataclass
@@ -110,27 +110,14 @@ def stage_visualize(cfg: Config, force: bool) -> StageOutcome:
     return StageOutcome("visualize", "ok", f"{len(figures)} figures")
 
 
-def stage_benchmark(cfg: Config, force: bool) -> StageOutcome:
-    """Synthetic scale demonstration. Imported lazily so the real stages skip it."""
-    from tmdb_spark.benchmark import run_benchmark
-
-    marker = cfg.paths.benchmarks / "benchmark_report.md"
-    if marker.exists() and not force:
-        return StageOutcome("benchmark", "skipped", "benchmark_report.md exists (use --force)")
-    summary = run_benchmark(cfg)
-    return StageOutcome("benchmark", "ok", summary)
-
-
 STAGE_FUNCTIONS = {
     "extract": stage_extract,
     "clean": stage_clean,
     "analyze": stage_analyze,
     "visualize": stage_visualize,
-    "benchmark": stage_benchmark,
 }
 
-# `all` excludes benchmark: it generates millions of rows and takes minutes.
-DEFAULT_ALL = ("extract", "clean", "analyze", "visualize")
+DEFAULT_ALL = STAGES
 
 
 # ---------------------------------------------------------------- cli
@@ -146,7 +133,6 @@ def build_parser() -> argparse.ArgumentParser:
             "  %(prog)s all                    run extract -> clean -> analyze -> visualize\n"
             "  %(prog)s clean --force          rebuild the cleaned table from raw\n"
             "  %(prog)s analyze visualize      re-run just the reporting stages\n"
-            "  %(prog)s benchmark              synthetic scale demonstration (slow)\n"
         ),
     )
     parser.add_argument(

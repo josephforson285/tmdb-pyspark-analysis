@@ -56,7 +56,6 @@ class Paths:
     clean_csv: Path
     tables: Path
     figures: Path
-    benchmarks: Path
 
 
 @dataclass(frozen=True)
@@ -88,13 +87,6 @@ class SparkConfig:
 
 
 @dataclass(frozen=True)
-class BenchmarkConfig:
-    row_counts: list[int]
-    shuffle_partition_settings: list[int]
-    seed: int
-
-
-@dataclass(frozen=True)
 class LoggingConfig:
     level: str
     format: str
@@ -108,7 +100,6 @@ class Config:
     cleaning: CleaningConfig
     analysis: AnalysisConfig
     spark: SparkConfig
-    benchmark: BenchmarkConfig
     logging: LoggingConfig
     source_path: Path = field(default=DEFAULT_CONFIG_PATH)
 
@@ -143,7 +134,6 @@ def load_config(path: str | Path | None = None) -> Config:
     cleaning = _require(raw, "cleaning", "config")
     analysis = _require(raw, "analysis", "config")
     spark = _require(raw, "spark", "config")
-    bench = _require(raw, "benchmark", "config")
     log = _require(raw, "logging", "config")
 
     movie_ids = _require(raw, "movie_ids", "config")
@@ -170,7 +160,7 @@ def load_config(path: str | Path | None = None) -> Config:
                 name: _resolve(_require(paths, name, "paths"))
                 for name in (
                     "raw", "extract_manifest", "clean", "clean_csv",
-                    "tables", "figures", "benchmarks",
+                    "tables", "figures",
                 )
             }
         ),
@@ -195,13 +185,6 @@ def load_config(path: str | Path | None = None) -> Config:
             arrow_enabled=_require(spark, "arrow_enabled", "spark"),
             ui_enabled=_require(spark, "ui_enabled", "spark"),
             log_level=_require(spark, "log_level", "spark"),
-        ),
-        benchmark=BenchmarkConfig(
-            row_counts=_require(bench, "row_counts", "benchmark"),
-            shuffle_partition_settings=_require(
-                bench, "shuffle_partition_settings", "benchmark"
-            ),
-            seed=_require(bench, "seed", "benchmark"),
         ),
         logging=LoggingConfig(
             level=_require(log, "level", "logging"),

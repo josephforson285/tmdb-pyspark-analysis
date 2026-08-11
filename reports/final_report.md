@@ -39,7 +39,7 @@ other ~11 fields per person.
 
 ## 2. Methodology
 
-Five stages, each owning one artifact, all driven by one entrypoint:
+Four stages, each owning one artifact, all driven by one entrypoint:
 
 | Stage | Output |
 |---|---|
@@ -47,7 +47,6 @@ Five stages, each owning one artifact, all driven by one entrypoint:
 | clean | `data/processed/movies_clean.parquet` — 18 × 22, validated |
 | analyze | 22 CSVs in `reports/tables/` |
 | visualize | 5 PNGs in `reports/figures/` |
-| benchmark | `reports/benchmarks/` — synthetic scale demonstration |
 
 The API is hit exactly once; every later stage reads from disk and is fully
 reproducible offline. 123 tests cover the transformations, including a parity test
@@ -241,24 +240,23 @@ task scheduling, shuffle machinery — dominate completely at this size, and the
 Pandas implementation of this same brief is faster end to end. Claiming otherwise
 would be dishonest.
 
-What this project demonstrates is that the *pipeline* is correct and efficient at a
-scale where those properties matter. The same `clean_movies` transformation was run
-over generated data at 1M and 3M rows
-([`reports/benchmarks/`](benchmarks/benchmark_report.md)), which is where the
-design choices become measurable:
+What the project does instead is write the pipeline the way it would have to be
+written for the volume Spark is actually for, and keep those choices visible:
 
-| Decision | Measured effect (3M rows) |
+| Decision | Why it matters at volume |
 |---|---|
-| Native expressions instead of a Python UDF | UDF **2.47× slower** |
-| Broadcasting a small dimension | shuffle join **2.13× slower** |
-| Parquet instead of CSV for a selective read | CSV **8.39× slower**, 3.6× the disk |
-| Caching a table feeding several aggregations | uncached **1.80× slower** |
-| Tuning `shuffle.partitions` off the 200 default | **no consistent gain** — AQE already coalesces |
+| Native expressions, no Python UDF | a UDF is opaque to Catalyst and serialises every row between the JVM and Python |
+| Explicit schema, no `inferSchema` | inference costs a second pass, and narrow structs stop the parser materialising unused fields |
+| Parquet as the interchange format | columnar with row-group statistics, so a selective read skips both columns and rows |
+| `orderBy().limit()` for global top-N | plans as `TakeOrderedAndProject` — top-n per partition, no full shuffle |
+| Broadcasting small dimensions | joins map-side instead of shuffling the large side across the network |
+| `cache()` where one table feeds many aggregates | otherwise the whole upstream plan re-executes per aggregation |
+| `shuffle.partitions` set from config | Spark's default of 200 is a fixed number chosen without reference to the data |
 
-The last row is included because it did not confirm the expectation. Tuning helped
-at 1M (1.39×) and marginally hurt at 3M, because Adaptive Query Execution coalesces
-small post-shuffle partitions automatically on Spark 4. Reporting it as measured
-rather than as assumed is the point of measuring.
+None of these are visible in a timing on 18 rows, which is exactly why they are
+argued from the plans rather than from a stopwatch. Two are checked directly in the
+test suite: `TakeOrderedAndProject` must appear for a global top-N, and
+`WindowGroupLimit` for per-group ranking.
 
 ---
 

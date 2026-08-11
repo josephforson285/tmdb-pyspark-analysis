@@ -26,11 +26,8 @@ data/**
 #   data/     build intermediates — regenerable, gitignored
 #   reports/  deliverables        — committed
 #
-# The tables, figures and benchmark report are the evidence the final report cites.
-# Regenerating them requires a TMDB API key, so ignoring them would leave a reviewer
-# reading numbers they cannot check. Committing them makes every claim traceable to
-# a file. Only the benchmark's temporary scratch data is excluded.
-reports/benchmarks/_scratch/
+# Regenerating the tables and figures requires a TMDB API key, so ignoring them would
+# leave a reviewer reading numbers they cannot check.
 
 # Python / Jupyter
 __pycache__/

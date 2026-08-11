@@ -53,7 +53,7 @@ def build_session(cfg: SparkConfig) -> SparkSession:
         .config("spark.sql.session.timeZone", cfg.session_timezone)
         # Sized from config; Spark's default of 200 is wrong for small data.
         .config("spark.sql.shuffle.partitions", str(cfg.shuffle_partitions))
-        # Default-on since 3.2; explicit because the benchmark reasons about it.
+        # Default-on since 3.2; explicit because the pipeline relies on it.
         .config("spark.sql.adaptive.enabled", "true")
         .config("spark.sql.adaptive.coalescePartitions.enabled", "true")
         # Columnar toPandas() at the plotting boundary.

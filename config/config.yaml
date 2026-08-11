@@ -29,7 +29,6 @@ paths:
   clean_csv: "data/processed/movies_clean.csv"   # human-readable mirror for inspection
   tables: "reports/tables"
   figures: "reports/figures"
-  benchmarks: "reports/benchmarks"
 
 cleaning:
   drop_columns: ["adult", "imdb_id", "original_title", "video", "homepage"]
@@ -52,8 +51,8 @@ spark:
   # Local mode's driver is also the executor, so this is the whole job's heap.
   # Must be applied before the JVM launches — see session._set_driver_memory.
   driver_memory: "4g"
-  # Spark's default is 200. For 18 rows that is 200 near-empty tasks and pure
-  # scheduler overhead. Tuned per-workload; the benchmark stage overrides it.
+  # Spark's default is 200, which for a dataset this size is 200 near-empty tasks
+  # and pure scheduler overhead.
   shuffle_partitions: 8
   # ANSI mode is ON BY DEFAULT in Spark 4.0 and we deliberately keep it on.
   # It makes invalid casts and divide-by-zero raise instead of silently nulling.
@@ -65,14 +64,6 @@ spark:
   arrow_enabled: true    # Arrow-backed toPandas() at the plotting boundary
   ui_enabled: false
   log_level: "WARN"      # Spark's own JVM logging; our Python logging is separate
-
-benchmark:
-  # Synthetic scale demonstration. 18 real movies cannot show whether the code is
-  # efficient, so the same transformations are also run over generated data.
-  row_counts: [1000000, 3000000]
-  # Compared head-to-head in the benchmark report.
-  shuffle_partition_settings: [200, 8]
-  seed: 42
 
 logging:
   level: "INFO"

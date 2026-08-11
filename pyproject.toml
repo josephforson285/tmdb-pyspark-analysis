@@ -46,5 +46,4 @@ testpaths = ["tests"]
 addopts = "-q -p no:cacheprovider"
 markers = [
     "integration: needs real extracted data in data/raw (deselect with '-m \"not integration\"')",
-    "slow: benchmark-scale tests",
 ]

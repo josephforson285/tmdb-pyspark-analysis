@@ -1,7 +1,7 @@
 """Stage 2 — raw JSONL to a validated, analysis-ready table.
 
-Every transformation is a native Spark expression, so Catalyst can
-see through all of it. See README for the measured cost of the alternative.
+Every transformation is a native Spark expression, so Catalyst can see through all
+of it — no Python UDFs, which would be opaque to the optimiser.
 """
 
 from __future__ import annotations
