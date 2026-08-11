@@ -15,6 +15,7 @@ from tmdb_spark.cleaning import (
     clean_movies,
     directors_expr,
     pipe_join,
+    read_clean,
     read_raw,
 )
 from tmdb_spark.schema import FINAL_COLUMNS
@@ -260,3 +261,49 @@ def test_corrupt_line_raises_with_the_offending_content(spark, cfg, tmp_path):
 def test_missing_raw_file_raises_with_an_instruction(spark, tmp_path):
     with pytest.raises(DataQualityError, match="Run the extract stage"):
         read_raw(spark, tmp_path / "does_not_exist.jsonl")
+
+
+# ---------------------------------------------------------------- stale parquet
+
+
+def test_missing_clean_file_raises_with_an_instruction(spark, cfg, tmp_path):
+    import dataclasses
+
+    bad = dataclasses.replace(cfg, paths=dataclasses.replace(cfg.paths, clean=tmp_path / "nope.parquet"))
+    with pytest.raises(DataQualityError, match="pipeline clean"):
+        read_clean(spark, bad)
+
+
+def test_stale_parquet_is_rejected_at_the_boundary(spark, cfg, write_raw_jsonl, make_raw_movie, tmp_path):
+    """A Parquet from an older FINAL_COLUMNS must fail here, not deep in an aggregate.
+
+    Parquet self-describes, so its schema is never guessed — but it also cannot say
+    whether it matches the version of the code reading it. Without this check, a
+    leftover Parquet passes the clean stage's skip-if-exists and then dies with an
+    UNRESOLVED_COLUMN stack trace from inside a downstream groupBy.
+    """
+    import dataclasses
+
+    path = tmp_path / "stale.parquet"
+    clean_movies(read_raw(spark, write_raw_jsonl([make_raw_movie()]), cache=False), cfg.cleaning) \
+        .drop("popularity").write.mode("overwrite").parquet(str(path))
+
+    stale_cfg = dataclasses.replace(cfg, paths=dataclasses.replace(cfg.paths, clean=path))
+    with pytest.raises(DataQualityError, match="column contract"):
+        read_clean(spark, stale_cfg)
+
+
+def test_stale_parquet_error_names_the_fix(spark, cfg, write_raw_jsonl, make_raw_movie, tmp_path):
+    """The message must say which column is missing and how to rebuild."""
+    import dataclasses
+
+    path = tmp_path / "stale2.parquet"
+    clean_movies(read_raw(spark, write_raw_jsonl([make_raw_movie()]), cache=False), cfg.cleaning) \
+        .drop("popularity").write.mode("overwrite").parquet(str(path))
+
+    stale_cfg = dataclasses.replace(cfg, paths=dataclasses.replace(cfg.paths, clean=path))
+    with pytest.raises(DataQualityError) as excinfo:
+        read_clean(spark, stale_cfg)
+    message = str(excinfo.value)
+    assert "popularity" in message
+    assert "--force" in message

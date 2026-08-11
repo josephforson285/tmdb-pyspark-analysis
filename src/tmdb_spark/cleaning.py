@@ -209,10 +209,28 @@ def write_clean(df: DataFrame, cfg: Config) -> int:
 
 
 def read_clean(spark: SparkSession, cfg: Config) -> DataFrame:
-    """Read the cleaned Parquet — the entry point for every downstream stage."""
+    """Read the cleaned Parquet — the entry point for every downstream stage.
+
+    Parquet carries its own schema, so nothing here is inferred. What it cannot tell
+    us is whether that schema is the one this *version* of the code expects: a
+    Parquet left over from an earlier FINAL_COLUMNS survives the `clean` stage's
+    skip-if-exists check, and the mismatch then surfaces as an UNRESOLVED_COLUMN
+    stack trace from deep inside a downstream aggregate. Checking the contract at the
+    boundary costs nothing (schema only, no scan) and names the fix.
+    """
     path = cfg.paths.clean
     if not path.exists():
         raise DataQualityError(
             f"cleaned data not found: {path}\nRun: python -m tmdb_spark.pipeline clean"
         )
-    return spark.read.parquet(str(path))
+    df = spark.read.parquet(str(path))
+    if list(df.columns) != FINAL_COLUMNS:
+        missing = [c for c in FINAL_COLUMNS if c not in df.columns]
+        extra = [c for c in df.columns if c not in FINAL_COLUMNS]
+        raise DataQualityError(
+            f"{path.name} does not match the expected column contract "
+            f"(missing={missing}, unexpected={extra}, or wrong order). It was probably "
+            "written by an older version of the pipeline.\n"
+            "Rebuild it: python -m tmdb_spark.pipeline clean --force"
+        )
+    return df
