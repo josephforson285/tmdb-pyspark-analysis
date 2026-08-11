@@ -18,7 +18,11 @@ from pathlib import Path
 import pytest
 
 from tmdb_spark.config import Config, load_config
+from tmdb_spark.logging_setup import load_dotenv_if_present
 from tmdb_spark.session import build_session
+
+# So tests see the same environment the pipeline does.
+load_dotenv_if_present()
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = Path(__file__).parent / "fixtures"
