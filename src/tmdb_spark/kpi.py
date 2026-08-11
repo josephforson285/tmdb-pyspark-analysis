@@ -41,13 +41,6 @@ def rank_movies(
     min_votes: int | None = None,
 ) -> DataFrame:
     """Rank movies by any metric — the single transformation behind all ten KPIs.
-
-    The filters stop an unfiltered ranking answering the wrong question: a 1M$ film
-    returning 20x would monopolise ROI, and a 10/10 from three voters is not a
-    rating. NULL metrics are dropped rather than sorted to an end.
-
-    `orderBy().limit()` plans as TakeOrderedAndProject — top-n per partition, no
-    shuffle of the full dataset.
     """
     ranked = df
     if min_budget is not None:
@@ -62,10 +55,6 @@ def rank_movies(
 
 def top_n_per_group(df: DataFrame, group_col: str, by: str, n: int = 1) -> DataFrame:
     """Top `n` rows within each group — the case that genuinely needs a window.
-
-    No orderBy/limit combination expresses "the best film in each genre". Spark 4
-    plans this as WindowGroupLimit Partial -> Exchange -> Final, discarding
-    non-contenders before the shuffle.
     """
     window = Window.partitionBy(group_col).orderBy(F.col(by).desc_nulls_last())
     return (

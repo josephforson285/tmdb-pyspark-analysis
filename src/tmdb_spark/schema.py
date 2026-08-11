@@ -4,10 +4,7 @@ Declared rather than inferred: inference costs a second pass over the input and
 guesses types from whatever it happens to see, so the shape can change between runs.
 A declared schema is also input validation, which the Pandas version lacked.
 
-Only the fields the pipeline reads are declared. Spark drops the rest at parse time,
-and credits carry ~12 fields per person across ~700 people per movie. The five
-columns the brief says to drop are declared anyway, so dropping them stays a visible,
-testable step.
+.
 """
 
 from __future__ import annotations
