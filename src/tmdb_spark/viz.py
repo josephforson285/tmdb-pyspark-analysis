@@ -16,21 +16,16 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-import matplotlib
+import matplotlib.pyplot as plt
+import pandas as pd
+from pyspark.sql import SparkSession
+from pyspark.sql import functions as F
 
-# Before the pyplot import: the pipeline runs headless, with no display to attach to.
-matplotlib.use("Agg")
-
-import matplotlib.pyplot as plt  # noqa: E402
-import pandas as pd  # noqa: E402
-from pyspark.sql import SparkSession  # noqa: E402
-from pyspark.sql import functions as F  # noqa: E402
-
-from tmdb_spark.analysis import add_franchise_flag, franchise_vs_standalone  # noqa: E402
-from tmdb_spark.cleaning import read_clean  # noqa: E402
-from tmdb_spark.config import Config  # noqa: E402
-from tmdb_spark.io_utils import staged_output  # noqa: E402
-from tmdb_spark.kpi import PIPE_SPLIT, add_financial_metrics  # noqa: E402
+from tmdb_spark.analysis import add_franchise_flag, franchise_vs_standalone
+from tmdb_spark.cleaning import read_clean
+from tmdb_spark.config import Config
+from tmdb_spark.io_utils import staged_output
+from tmdb_spark.kpi import PIPE_SPLIT, add_financial_metrics
 
 log = logging.getLogger(__name__)
 
@@ -217,6 +212,9 @@ def fig_franchise_vs_standalone(pdf: pd.DataFrame):
 
 def run_visualization(spark: SparkSession, cfg: Config) -> list[Path]:
     """Aggregate in Spark, convert the small results, render five figures."""
+    # Here, not at import: this is the headless path. Setting it module-wide killed
+    # plt.show() in notebooks.
+    plt.switch_backend("Agg")
     figures_dir = cfg.paths.figures
 
     movies = add_financial_metrics(read_clean(spark, cfg)).cache()
