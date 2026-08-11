@@ -79,18 +79,40 @@ No network and no API key needed.
 
 Written up in [`reports/final_report.md`](reports/final_report.md), with caveats. 
 
+ 
+
+
 ## Layout
 
-```
-config/config.yaml            all tunable parameters
-src/tmdb_spark/
-  config.py     typed YAML loader          schema.py      the data contract
-  session.py    every Spark setting        extract.py     resilient API client
-  cleaning.py   brief steps 1-11           validate.py    boundary contracts
-  kpi.py        rankings + searches        analysis.py    aggregations + EDA
-  viz.py        five figures
-  io_utils.py   artifact writers           pipeline.py    the entrypoint
-tests/          133 tests, incl. fixtures/ + golden/ for the parity test
-reports/        tables/ figures/ final_report.md
-notebooks/      narrative over the same functions
+```text
+.
+├── config/
+│   └── config.yaml              # All tunable parameters
+│
+├── src/
+│   └── tmdb_spark/
+│       ├── config.py            # Typed YAML loader
+│       ├── schema.py            # Data contract
+│       ├── session.py           # Spark configuration
+│       ├── extract.py           # Resilient API client
+│       ├── cleaning.py          # Cleaning steps 1–11
+│       ├── validate.py          # Boundary and data-quality checks
+│       ├── kpi.py               # Rankings and searches
+│       ├── analysis.py          # Aggregations and exploratory analysis
+│       ├── viz.py               # Five visualizations
+│       ├── io_utils.py          # Artifact writers
+│       └── pipeline.py          # Main pipeline entry point
+│
+├── tests/
+│   ├── fixtures/
+│   └── golden/
+│       # 133 tests, including parity-test fixtures
+│
+├── reports/
+│   ├── tables/
+│   ├── figures/
+│   └── final_report.md
+│
+└── notebooks/
+    # Narrative analysis built on the same reusable functions
 ```
