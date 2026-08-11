@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import shutil
+from contextlib import contextmanager
 from pathlib import Path
 
 from pyspark.sql import DataFrame
@@ -73,3 +74,31 @@ def clear_dir(path: Path, pattern: str = "*") -> None:
             item.unlink()
         elif item.is_dir():
             shutil.rmtree(item, ignore_errors=True)
+
+
+@contextmanager
+def staged_output(final_dir: Path, pattern: str):
+    """Yield a staging directory whose contents replace `final_dir` only on success.
+
+    Clearing the destination first and writing into it means any failure part-way
+    leaves the stage with neither the new artifacts nor the old ones. Building
+    everything aside and swapping at the end makes a failed run a no-op instead of
+    destructive.
+    """
+    final_dir = Path(final_dir)
+    final_dir.mkdir(parents=True, exist_ok=True)
+    staging = final_dir.parent / f"_{final_dir.name}_staging"
+
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True)
+    try:
+        yield staging
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        log.warning("stage failed — %s left untouched", final_dir)
+        raise
+
+    clear_dir(final_dir, pattern)
+    for item in sorted(staging.iterdir()):
+        shutil.move(str(item), str(final_dir / item.name))
+    shutil.rmtree(staging, ignore_errors=True)

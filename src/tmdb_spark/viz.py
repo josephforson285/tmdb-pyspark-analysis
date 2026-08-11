@@ -29,7 +29,7 @@ from pyspark.sql import functions as F  # noqa: E402
 from tmdb_spark.analysis import add_franchise_flag, franchise_vs_standalone  # noqa: E402
 from tmdb_spark.cleaning import read_clean  # noqa: E402
 from tmdb_spark.config import Config  # noqa: E402
-from tmdb_spark.io_utils import clear_dir  # noqa: E402
+from tmdb_spark.io_utils import staged_output  # noqa: E402
 from tmdb_spark.kpi import PIPE_SPLIT, add_financial_metrics  # noqa: E402
 
 log = logging.getLogger(__name__)
@@ -218,58 +218,60 @@ def fig_franchise_vs_standalone(pdf: pd.DataFrame):
 def run_visualization(spark: SparkSession, cfg: Config) -> list[Path]:
     """Aggregate in Spark, convert the small results, render five figures."""
     figures_dir = cfg.paths.figures
-    figures_dir.mkdir(parents=True, exist_ok=True)
-    clear_dir(figures_dir, "*.png")
 
     movies = add_financial_metrics(read_clean(spark, cfg)).cache()
     written: list[Path] = []
     try:
-        # 1 and 3: per-movie scatters. Only the plotted columns are projected, so the
-        # transfer skips overview and cast.
-        scatter_pdf = movies.select(
-            "title", "budget_musd", "revenue_musd", "vote_average", "popularity"
-        ).toPandas()
+        with staged_output(figures_dir, "*.png") as out_dir:
+            # 1 and 3: per-movie scatters. Only the plotted columns are projected, so the
+            # transfer skips overview and cast.
+            scatter_pdf = movies.select(
+                "title", "budget_musd", "revenue_musd", "vote_average", "popularity"
+            ).toPandas()
 
-        written.append(save_fig(fig_revenue_vs_budget(
-            scatter_pdf.dropna(subset=["budget_musd", "revenue_musd"])
-        ), "01_revenue_vs_budget.png", figures_dir))
+            written.append(save_fig(fig_revenue_vs_budget(
+                scatter_pdf.dropna(subset=["budget_musd", "revenue_musd"])
+            ), "01_revenue_vs_budget.png", out_dir))
 
-        # Computed in Spark, so a single scalar comes back.
-        correlation = movies.stat.corr("vote_average", "popularity")
-        written.append(save_fig(fig_popularity_vs_rating(
-            scatter_pdf.dropna(subset=["vote_average", "popularity"]), correlation
-        ), "03_popularity_vs_rating.png", figures_dir))
+            # Computed in Spark, so a single scalar comes back.
+            correlation = movies.stat.corr("vote_average", "popularity")
+            written.append(save_fig(fig_popularity_vs_rating(
+                scatter_pdf.dropna(subset=["vote_average", "popularity"]), correlation
+            ), "03_popularity_vs_rating.png", out_dir))
 
-        # 2: explode to one row per (movie, genre) in Spark.
-        roi_pdf = (
-            movies.withColumn("genre", F.explode(F.split(F.col("genres"), PIPE_SPLIT)))
-            .filter(F.col("roi").isNotNull())
-            .select("genre", "roi")
-            .toPandas()
-        )
-        written.append(save_fig(fig_roi_by_genre(roi_pdf), "02_roi_by_genre.png", figures_dir))
-
-        # 4: aggregate to one row per year in Spark, then convert.
-        yearly_pdf = (
-            movies.withColumn("year", F.year("release_date"))
-            .groupBy("year")
-            .agg(
-                F.round(F.sum("revenue_musd"), 2).alias("total_revenue_musd"),
-                F.count(F.lit(1)).alias("n_movies"),
+            # 2: explode to one row per (movie, genre) in Spark.
+            roi_pdf = (
+                movies.withColumn("genre", F.explode(F.split(F.col("genres"), PIPE_SPLIT)))
+                .filter(F.col("roi").isNotNull())
+                .select("genre", "roi")
+                .toPandas()
             )
-            .orderBy("year")
-            .toPandas()
-        )
-        written.append(save_fig(fig_yearly_revenue(yearly_pdf), "04_yearly_revenue.png", figures_dir))
+            written.append(save_fig(fig_roi_by_genre(roi_pdf), "02_roi_by_genre.png", out_dir))
 
-        # 5: two rows out of Spark.
-        franchise_pdf = franchise_vs_standalone(movies).toPandas()
-        written.append(save_fig(
-            fig_franchise_vs_standalone(franchise_pdf),
-            "05_franchise_vs_standalone.png", figures_dir,
-        ))
+            # 4: aggregate to one row per year in Spark, then convert.
+            yearly_pdf = (
+                movies.withColumn("year", F.year("release_date"))
+                .groupBy("year")
+                .agg(
+                    F.round(F.sum("revenue_musd"), 2).alias("total_revenue_musd"),
+                    F.count(F.lit(1)).alias("n_movies"),
+                )
+                .orderBy("year")
+                .toPandas()
+            )
+            written.append(save_fig(fig_yearly_revenue(yearly_pdf), "04_yearly_revenue.png", out_dir))
 
-        log.info("visualize: wrote %d figures -> %s", len(written), figures_dir)
-        return written
+            # 5: two rows out of Spark.
+            franchise_pdf = franchise_vs_standalone(movies).toPandas()
+            written.append(save_fig(
+                fig_franchise_vs_standalone(franchise_pdf),
+                "05_franchise_vs_standalone.png", out_dir,
+            ))
+
     finally:
         movies.unpersist()
+
+    # After the swap, so a failed render leaves the previous figures in place.
+    written = [figures_dir / p.name for p in written]
+    log.info("visualize: wrote %d figures -> %s", len(written), figures_dir)
+    return written

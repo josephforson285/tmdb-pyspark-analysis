@@ -13,7 +13,7 @@ from pyspark.sql import functions as F
 
 from tmdb_spark.cleaning import read_clean
 from tmdb_spark.config import Config
-from tmdb_spark.io_utils import clear_dir, write_ranked_csv, write_single_csv
+from tmdb_spark.io_utils import staged_output, write_ranked_csv, write_single_csv
 from tmdb_spark.kpi import (
     PIPE_SPLIT,
     RANKINGS,
@@ -176,78 +176,76 @@ def numeric_profile(df: DataFrame) -> DataFrame:
 def run_analysis(spark: SparkSession, cfg: Config) -> dict[str, int]:
     """The analyze stage: read clean Parquet, write every table to reports/tables/."""
     tables_dir = cfg.paths.tables
-    tables_dir.mkdir(parents=True, exist_ok=True)
-    clear_dir(tables_dir, "*.csv")
-
     movies = add_financial_metrics(read_clean(spark, cfg))
 
     # Cached: every table below scans the same rows.
     movies = movies.cache()
     written: dict[str, int] = {}
     try:
-        # Brief 3.1: the ten rankings.
-        for spec in RANKINGS:
-            ranked = rank_movies(
-                movies,
-                by=spec.by,
-                top_n=cfg.analysis.top_n,
-                ascending=spec.ascending,
-                min_budget=cfg.analysis.roi_min_budget_musd if spec.use_min_budget else None,
-                min_votes=cfg.analysis.rating_min_votes if spec.use_min_votes else None,
-            )
-            written[f"ranking_{spec.name}"] = write_ranked_csv(
-                ranked.select(*RANKING_COLUMNS),
-                tables_dir / f"ranking_{spec.name}.csv",
-                spec.label,
-            )
+        with staged_output(tables_dir, "*.csv") as out_dir:
+            # Brief 3.1: the ten rankings.
+            for spec in RANKINGS:
+              ranked = rank_movies(
+                  movies,
+                  by=spec.by,
+                  top_n=cfg.analysis.top_n,
+                  ascending=spec.ascending,
+                  min_budget=cfg.analysis.roi_min_budget_musd if spec.use_min_budget else None,
+                  min_votes=cfg.analysis.rating_min_votes if spec.use_min_votes else None,
+              )
+              written[f"ranking_{spec.name}"] = write_ranked_csv(
+                  ranked.select(*RANKING_COLUMNS),
+                  out_dir / f"ranking_{spec.name}.csv",
+                  spec.label,
+              )
 
-        # Brief 3.2: the two search queries.
-        for search in SEARCHES:
-            result = run_search(movies, search)
-            n = result.count()
-            write_single_csv(
-                result.select(*RANKING_COLUMNS, "genres", "cast", "director"),
-                tables_dir / f"search_{search.name}.csv",
-                search.description,
-            )
-            written[f"search_{search.name}"] = n
-            if n == 0:
-                # An empty result is a finding about the sample, not a broken query.
-                log.warning(
-                    "search '%s' matched 0 movies — the sample contains no such films",
-                    search.name,
-                )
+            # Brief 3.2: the two search queries.
+            for search in SEARCHES:
+              result = run_search(movies, search)
+              n = result.count()
+              write_single_csv(
+                  result.select(*RANKING_COLUMNS, "genres", "cast", "director"),
+                  out_dir / f"search_{search.name}.csv",
+                  search.description,
+              )
+              written[f"search_{search.name}"] = n
+              if n == 0:
+                  # An empty result is a finding about the sample, not a broken query.
+                  log.warning(
+                      "search '%s' matched 0 movies — the sample contains no such films",
+                      search.name,
+                  )
 
-        # Brief 3.3-3.5: aggregations.
-        for name, table in {
-            "franchise_vs_standalone": franchise_vs_standalone(movies),
-            "top_franchises": top_franchises(movies),
-            "top_directors": top_directors(movies),
-        }.items():
-            write_single_csv(table, tables_dir / f"{name}.csv", name)
-            written[name] = 1
+            # Brief 3.3-3.5: aggregations.
+            for name, table in {
+              "franchise_vs_standalone": franchise_vs_standalone(movies),
+              "top_franchises": top_franchises(movies),
+              "top_directors": top_directors(movies),
+            }.items():
+              write_single_csv(table, out_dir / f"{name}.csv", name)
+              written[name] = 1
 
-        # Brief 2.4 plus the EDA objective.
-        write_single_csv(numeric_profile(movies), tables_dir / "eda_numeric_profile.csv", "numeric profile")
-        for column in ("original_language", "belongs_to_collection"):
-            write_single_csv(
-                value_counts(movies, column), tables_dir / f"eda_value_counts_{column}.csv", column
-            )
-        for column in ("genres", "production_countries", "spoken_languages"):
-            write_single_csv(
-                token_counts(movies, column), tables_dir / f"eda_token_counts_{column}.csv", column
-            )
+            # Brief 2.4 plus the EDA objective.
+            write_single_csv(numeric_profile(movies), out_dir / "eda_numeric_profile.csv", "numeric profile")
+            for column in ("original_language", "belongs_to_collection"):
+              write_single_csv(
+                  value_counts(movies, column), out_dir / f"eda_value_counts_{column}.csv", column
+              )
+            for column in ("genres", "production_countries", "spoken_languages"):
+              write_single_csv(
+                  token_counts(movies, column), out_dir / f"eda_token_counts_{column}.csv", column
+              )
 
-        # Per-group ranking — where a window function is genuinely required.
-        best_per_genre = top_n_per_group(
-            movies.withColumn("genre", F.explode(F.split(F.col("genres"), PIPE_SPLIT))),
-            group_col="genre",
-            by="vote_average",
-            n=1,
-        ).select("genre", "title", "vote_average", "revenue_musd").orderBy("genre")
-        write_single_csv(best_per_genre, tables_dir / "best_movie_per_genre.csv", "best per genre")
+            # Per-group ranking — where a window function is genuinely required.
+            best_per_genre = top_n_per_group(
+              movies.withColumn("genre", F.explode(F.split(F.col("genres"), PIPE_SPLIT))),
+              group_col="genre",
+              by="vote_average",
+              n=1,
+            ).select("genre", "title", "vote_average", "revenue_musd").orderBy("genre")
+            write_single_csv(best_per_genre, out_dir / "best_movie_per_genre.csv", "best per genre")
 
-        log.info("analyze: wrote %d tables -> %s", len(list(tables_dir.glob('*.csv'))), tables_dir)
-        return written
+            log.info("analyze: wrote %d tables -> %s", len(list(tables_dir.glob('*.csv'))), tables_dir)
+            return written
     finally:
         movies.unpersist()
