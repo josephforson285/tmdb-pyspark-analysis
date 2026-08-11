@@ -1,6 +1,6 @@
 # TMDB Movie Data Analysis — PySpark
 
-A reproducible movie analytics pipeline on **PySpark 4.0**: fetches movies from the
+A reproducible movie analytics pipeline on **PySpark 4.0** which fetches movies from the
 [TMDB API](https://developer.themoviedb.org/docs), cleans deeply nested JSON into a
 typed table, computes KPIs, and writes every result to disk as a versioned artifact.
 
@@ -30,15 +30,13 @@ python -m tmdb_spark.pipeline analyze visualize
 Stages are **idempotent**: each skips itself when its output already exists, so
 `all` is safe to re-run and `--force` is how you rebuild.
 
-Notebooks in `notebooks/` narrate the work by importing these same functions. They
-are documentation, not the executor.
+Notebooks in `notebooks/` as a dev diary narrate some aspect of the  work by importing these same functions. 
 
 ---
 
 ## Setup
 
-Requires **Python 3.10–3.12** and **Java 17 or 21** (Spark 4.0 does not support
-Java 25).
+Requires **Python 3.10–3.12** and **Java 17 or 21**.
 
 ```bash
 python3.12 -m venv .venv && source .venv/bin/activate
@@ -48,17 +46,8 @@ cp .env.example .env      # then add your TMDB key and JAVA_HOME
 python -m tmdb_spark.pipeline all
 ```
 
-`pip install -e .` is what puts `tmdb_spark` on `sys.path` properly, so notebooks,
-tests and CI all import it the same way — there is no `sys.path.append("..")`
-anywhere in this repo.
+`pip install -e .` is what puts `tmdb_spark` on `sys.path` properly.
 
-> **Environment note for this machine.** `pyspark` currently resolves out of
-> `ML/MLprojs/lib/python3.12/site-packages` rather than from an isolated venv
-> (`sys.prefix` says `mlprojs312`, but the package lives elsewhere). That means
-> `pip freeze` will not honestly capture it and a fresh clone may not reproduce.
-> It also caused a real failure while building this project: `tests` resolved to an
-> unrelated `tests` package on `sys.path`. Creating the dedicated `.venv` above
-> fixes both.
 
 ### Configuration
 
@@ -66,7 +55,7 @@ Two files, and the split between them is deliberate:
 
 | File | Holds | Committed? |
 |---|---|---|
-| `config/config.yaml` | movie ids, paths, retry policy, thresholds, Spark tuning | **yes** — reviewable in diffs |
+| `config/config.yaml` | movie ids, paths, retry policy, thresholds, Spark tuning | **yes** — reviewable |
 | `.env` | `TMDB_API_KEY`, `JAVA_HOME`, `PYSPARK_PYTHON` | **no** — gitignored |
 
 Nothing is hardcoded in a notebook cell. The 19 movie ids the brief specifies are
@@ -78,79 +67,17 @@ movies never means editing code.
 ## Tests
 
 ```bash
-pytest                    # 123 tests
+pytest                    # 133 tests
 ```
 
-No network and no API key needed — every test is hermetic. The suite includes a
-**parity test** (`tests/test_parity.py`) that runs this Spark pipeline and the
-original [Pandas implementation](https://github.com/josephforson285/tmdb-analysis)
-over the same committed 43 KB fixture and diffs all 22 columns, row by row. A
-rewrite should have to prove it computes the same thing, not just that it runs.
+No network and no API key needed. 
 
 ---
 
-## Engineering notes
-
-The decisions worth defending, with the reasoning in the source rather than here.
-
-**No Python UDFs anywhere in the transform path** ([`cleaning.py`](src/tmdb_spark/cleaning.py)).
-A UDF is opaque to Catalyst and pays per-row JVM↔Python serialisation. Nested JSON
-is Spark's home turf, so `.apply(extract_names)` becomes
-`array_join(col('genres.name'), '|')` — one expression, no explode.
-
-**ANSI mode stays ON** ([`session.py`](src/tmdb_spark/session.py)). Spark 4 enables
-it by default, which makes `cast('N/A' AS double)` raise `CAST_INVALID_INPUT` and
-`revenue/0` raise `DIVIDE_BY_ZERO`. The brief asks for invalid values to become
-NaN, and the shortcut would be `spark.sql.ansi.enabled=false` — disabling a
-safety rail globally to soften three expressions. Instead the code uses `try_cast`
-and `try_divide`, which return NULL for exactly those cases and leave everything
-else strict.
-
-**The brief says "define a UDF" for ranking** ([`kpi.py`](src/tmdb_spark/kpi.py)).
-In Pandas that means a helper function; in Spark it names the one construct to
-avoid. Implemented as a reusable DataFrame transformation: `orderBy().limit()`,
-which plans as `TakeOrderedAndProject` — top-n per partition, no shuffle. Windows
-are used only where they cannot be replaced, for per-*group* ranking, where Spark 4
-plans `WindowGroupLimit`.
-
-**Explicit `StructType`, never `inferSchema`** ([`schema.py`](src/tmdb_spark/schema.py)).
-Inference costs an extra full pass and guesses from whatever it happens to see. A
-declared schema is a data contract *and* input validation. It also acts as
-projection pushdown: credits carry ~12 fields per person across ~700 people per
-movie, and declaring `array<struct<name>>` means the parser never materialises the
-rest.
-
-**Extraction is deliberately not Spark** ([`extract.py`](src/tmdb_spark/extract.py)).
-`sc.parallelize(ids).map(fetch)` would move retry semantics into executors, ship
-the API key to each of them, and let Spark's task retries hammer a rate-limited
-API. 19 HTTP calls are latency-bound; there is nothing to distribute. Retry and
-backoff come from `urllib3.util.retry.Retry` mounted on the session — no new
-dependency — with an explicit error taxonomy: 404 → skip, 401/403 → fail fast,
-429/5xx → retry with exponential backoff honouring `Retry-After`.
-
-**Raw output is JSONL, not a JSON array.** Each movie is appended and flushed as it
-arrives, so the file is valid after every record and a failure on movie 15 cannot
-discard the 14 already fetched. It also matters for Spark: a pretty-printed JSON
-array needs `multiLine=true`, which makes the file one indivisible unit a single
-task must parse. JSONL is splittable.
-
-**Validation raises, never asserts** ([`validate.py`](src/tmdb_spark/validate.py)).
-`python -O` strips `assert` statements, silently turning data validation into a
-no-op. Every check runs as one aggregate over a single scan, so ten checks cost one
-pass and all violations are reported together.
-
-**Every result is a file** ([`analysis.py`](src/tmdb_spark/analysis.py)). Rankings,
-franchise and director tables, and the EDA profile all land in `reports/tables/`.
-Numbers quoted in the report are traceable to an artifact that can be diffed and
-regenerated.
-
----
 
 ## Findings
 
-Written up in [`reports/final_report.md`](reports/final_report.md), with caveats.
-The short version: these 18 films are hand-picked global mega-hits, so every
-conclusion describes *this sample* and none generalises to "movies".
+Written up in [`reports/final_report.md`](reports/final_report.md), with caveats. 
 
 ## Layout
 
@@ -163,7 +90,7 @@ src/tmdb_spark/
   kpi.py        rankings + searches        analysis.py    aggregations + EDA
   viz.py        five figures
   io_utils.py   artifact writers           pipeline.py    the entrypoint
-tests/          123 tests, incl. fixtures/ + golden/ for the parity test
+tests/          133 tests, incl. fixtures/ + golden/ for the parity test
 reports/        tables/ figures/ final_report.md
 notebooks/      narrative over the same functions
 ```
